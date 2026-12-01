@@ -48,6 +48,7 @@ package_${zfs_utils_pkgname}() {
         "libgcc"
         "libtirpc"
         "openssl"
+        "libcrypto.so"
         "pam"
         "sed"
         "systemd"
