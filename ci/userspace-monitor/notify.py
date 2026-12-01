@@ -45,10 +45,21 @@ class Issues:
         subprocess.run(["gh", "api", "--silent", endpoint, "--input", "-"],
                        input=json.dumps({"body": body}), text=True, check=True)
 
-    def write(self, number=None, **fields):
-        endpoint = self.endpoint if number is None else f"{self.endpoint}/{number}"
-        subprocess.run(["gh", "api", "--silent", "--method", "POST" if number is None else "PATCH",
-                        endpoint, "--input", "-"], input=json.dumps(fields), text=True, check=True)
+    def create(self, title, body):
+        response = subprocess.check_output(["gh", "api", self.endpoint, "--input", "-"],
+                                           input=json.dumps({"title": title, "body": body}), text=True)
+        return json.loads(response)["number"]
+
+    def get(self, number):
+        path = f"{self.endpoint}/{number}"
+        issue = json.loads(subprocess.check_output(["gh", "api", path]))
+        if issue["url"].endswith("/" + path) and (issue.get("user") or {}).get("login") == "github-actions[bot]":
+            return issue
+        return None
+
+    def write(self, number, **fields):
+        subprocess.run(["gh", "api", "--silent", "--method", "PATCH", f"{self.endpoint}/{number}", "--input", "-"],
+                       input=json.dumps(fields), text=True, check=True)
 
 
 MARKER = re.compile(r"^<!-- archzfs-userspace-v1 (\S+) -->\r?$", re.MULTILINE)
@@ -90,11 +101,20 @@ def prepare(repo, checkpoint, current):
     return {"observation": current, "pending": pending, "operations": operations}
 
 
-def deliver(issues, checkpoint):
+def deliver(issues, checkpoint, recent=()):
     if not checkpoint["operations"]:
-        return
+        return []
+    created = []
+    indexed = {issue["number"]: issue for issue in issues.list()}
+    # A fresh POST can take time to appear in the issue list. Use its returned
+    # number if a second delivery in this job needs the issue immediately.
+    for number in recent:
+        if number not in indexed:
+            issue = issues.get(number)
+            if issue is not None:
+                indexed[number] = issue
     tracked = []
-    for issue in issues.list():
+    for issue in indexed.values():
         marker = MARKER.search(issue["body"] or "")
         if marker:
             tracked.append((marker[1], issue))
@@ -103,7 +123,7 @@ def deliver(issues, checkpoint):
         issue = next((item for label, item in tracked if version_order(label, version) == 0), None)
         if op["state"] == "open":
             if issue is None:
-                issues.write(title=f"Review same-version rebuild of zfs-utils {version}", body=op["body"])
+                created.append(issues.create(f"Review same-version rebuild of zfs-utils {version}", op["body"]))
             else:
                 if op["body"] not in (issue["body"] or ""):
                     issues.comment_once(issue["number"], op["body"])
@@ -114,6 +134,7 @@ def deliver(issues, checkpoint):
         elif issue["state"] == "open":
             issues.comment_once(issue["number"], op["note"])
             issues.write(issue["number"], state="closed", state_reason="completed")
+    return created
 
 
 if __name__ == "__main__":
@@ -125,6 +146,10 @@ if __name__ == "__main__":
         result = prepare(repo, checkpoint, json.loads(Path(args[0]).read_text()))
         checkpoint_path.write_text(json.dumps(result, sort_keys=True))
     elif command == "deliver":
-        deliver(Issues(repo), checkpoint)
+        receipts = checkpoint_path.with_name("created-issues.json")
+        recent = json.loads(receipts.read_text()) if receipts.exists() else []
+        created = deliver(Issues(repo), checkpoint, recent)
+        if created:
+            receipts.write_text(json.dumps(created))
     else:
         raise SystemExit(f"Unknown command {command}")

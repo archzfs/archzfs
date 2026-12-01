@@ -27,11 +27,16 @@ class Store:
         if body not in comments:
             comments.append(body)
 
-    def write(self, number=None, **fields):
-        if number is None:
-            self.items.append(dict(number=len(self.items) + 1, state="open", **fields))
-        else:
-            self.items[number-1].update(fields)
+    def create(self, title, body):
+        number = len(self.items) + 1
+        self.items.append(dict(number=number, state="open", title=title, body=body))
+        return number
+
+    def get(self, number):
+        return self.items[number-1].copy()
+
+    def write(self, number, **fields):
+        self.items[number-1].update(fields)
 
 
 def record(version, library, paths):
@@ -73,13 +78,15 @@ class MonitorTest(unittest.TestCase):
         old = record("1-1", "a", [])
         initial = prepare("repo", None, old)
         saved = prepare("repo", initial, record("1-1", "b", []))
-        with patch.object(store, "write", side_effect=RuntimeError("API unavailable")):
+        with patch.object(store, "create", side_effect=RuntimeError("API unavailable")):
             with self.assertRaisesRegex(RuntimeError, "API unavailable"):
                 deliver(store, saved)
         # Deliver the saved change before handling the reverted publication.
-        deliver(store, saved)
+        receipts = deliver(store, saved)
         reverted = prepare("repo", saved, old)
-        deliver(store, reverted)
+        with patch.object(store, "list", return_value=[]), patch.object(store, "get", wraps=store.get) as direct:
+            deliver(store, reverted, receipts)
+            direct.assert_called_once_with(1)
         deliver(store, reverted)
         self.assertEqual(len(store.items), 1)
         self.assertIn("a -> b", store.items[0]["body"])
