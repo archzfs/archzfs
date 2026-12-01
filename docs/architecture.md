@@ -50,6 +50,12 @@ The container performs the following sequence:
 7. Collect packages into `repo/`, sign packages when a private key is present,
    and create the Pacman database with `repo-add`.
 
+Pacman compares package versions when selecting upgrades. If a utilities rebuild
+changes a runtime requirement or a version-specific installation path, bump the
+stable utilities `pkgrel` in `src/kernels/_utils.sh` so installed systems receive
+the change. Previous examples include the [OpenSSL transition](https://github.com/archzfs/archzfs/issues/464)
+and the [Python bindings relocation](https://github.com/archzfs/archzfs/issues/620).
+
 Kernel fallback is intentionally independent for each package family. The
 expected case is that an Arch kernel advances beyond the compatibility range of
 the current OpenZFS release while other kernels remain buildable. The failed
