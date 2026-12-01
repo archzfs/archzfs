@@ -1,4 +1,5 @@
 import copy
+import subprocess
 import unittest
 
 from unittest.mock import patch
@@ -32,7 +33,7 @@ class Store:
         self.items.append(dict(number=number, state="open", title=title, body=body))
         return number
 
-    def get(self, number):
+    def get(self, number, *, closing):
         return self.items[number-1].copy()
 
     def write(self, number, **fields):
@@ -86,7 +87,7 @@ class MonitorTest(unittest.TestCase):
         reverted = prepare("repo", saved, old)
         with patch.object(store, "list", return_value=[]), patch.object(store, "get", wraps=store.get) as direct:
             deliver(store, reverted, receipts)
-            direct.assert_called_once_with(1)
+            direct.assert_called_once_with(1, closing=False)
         deliver(store, reverted)
         self.assertEqual(len(store.items), 1)
         self.assertIn("a -> b", store.items[0]["body"])
@@ -118,6 +119,18 @@ class MonitorTest(unittest.TestCase):
         with patch("notify.subprocess.check_output", return_value=comments), patch("notify.subprocess.run") as post:
             Issues("repo").comment_once(1, "seen")
             post.assert_not_called()
+
+    def test_receipt_lookup_distinguishes_absence_from_api_failure(self):
+        for status in (404, 410, 403, 503):
+            failed = subprocess.CompletedProcess(["gh"], 1, f"HTTP/2.0 {status} error\n\n{{}}")
+            with patch("notify.subprocess.run", return_value=failed):
+                if status in (404, 410):
+                    self.assertIsNone(Issues("repo").get(1, closing=True))
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        Issues("repo").get(1, closing=True)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    Issues("repo").get(1, closing=False)
 
     def test_missing_issue_does_not_block_next_alert(self):
         store = Store()

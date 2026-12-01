@@ -50,9 +50,15 @@ class Issues:
                                            input=json.dumps({"title": title, "body": body}), text=True)
         return json.loads(response)["number"]
 
-    def get(self, number):
+    def get(self, number, *, closing):
         path = f"{self.endpoint}/{number}"
-        issue = json.loads(subprocess.check_output(["gh", "api", path]))
+        result = subprocess.run(["gh", "api", "--include", path], stdout=subprocess.PIPE, text=True)
+        headers, _, body = result.stdout.partition("\n\n")
+        status = headers.partition("\n")[0].split()
+        if closing and status[1:2] in (["404"], ["410"]):
+            return None
+        result.check_returncode()
+        issue = json.loads(body)
         if issue["url"].endswith("/" + path) and (issue.get("user") or {}).get("login") == "github-actions[bot]":
             return issue
         return None
@@ -110,7 +116,7 @@ def deliver(issues, checkpoint, recent=()):
     # number if a second delivery in this job needs the issue immediately.
     for number in recent:
         if number not in indexed:
-            issue = issues.get(number)
+            issue = issues.get(number, closing=all(op["state"] == "closed" for op in checkpoint["operations"]))
             if issue is not None:
                 indexed[number] = issue
     tracked = []
