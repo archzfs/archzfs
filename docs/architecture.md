@@ -106,6 +106,27 @@ pull-request workflow no longer updates it, and it is not an active channel.
 Consumers must verify repository and package signatures rather than treating a
 release tag's Git commit as permanent artifact identity.
 
+### Published utilities monitor
+
+After a production Release run completes, a separate workflow verifies the
+current signed `experimental` database and `zfs-utils` archive. It compares
+installed file paths and per-file ELF shared-library requirements with the
+previous successful observation. A change at the same package version opens
+one tracking issue for that version. A higher version that carries the recorded
+changes closes the alert. Other paths and library requirements may evolve
+independently. See [#620](https://github.com/archzfs/archzfs/issues/620),
+[#623](https://github.com/archzfs/archzfs/issues/623) and
+[#670](https://github.com/archzfs/archzfs/issues/670).
+
+The monitor retains manifests, package and database digests, and release IDs
+in an Actions checkpoint for 90 days after each successful reconciliation.
+Establish the initial baseline by manually dispatching the monitor on master
+with `initialize` enabled. An invalid signature or download error fails the
+monitor independently of publication. If the checkpoint expires, review any
+open alerts before explicitly initializing a new baseline. Alerts whose
+comparison data expired need manual resolution. File contents, symbol versions, file modes and
+dynamically loaded plugins can change without altering this comparison.
+
 ## Related Repositories
 
 ### archzfs-testing

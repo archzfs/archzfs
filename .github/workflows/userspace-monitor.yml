@@ -1,0 +1,94 @@
+name: Monitor published zfs-utils
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      initialize:
+        type: boolean
+        description: Establish a first baseline or recover after checkpoint expiry
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: userspace-monitor
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.observation.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the public release and inspect the package
+        id: observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys 3A9917BF0DED5C13F69AC68FABEC0A1208037BE9
+          python ci/userspace-monitor/observe.py > current.json
+          echo "name=userspace-observation-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.observation.outputs.name }}
+          path: current.json
+          if-no-files-found: error
+          retention-days: 7
+
+  notify:
+    needs: observe
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the last reconciled observation
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INITIALIZE: ${{ inputs.initialize && 'true' || 'false' }}
+        run: python ci/userspace-monitor/history.py
+      - name: Install Arch's package version comparator
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends pacman-package-manager
+      - name: Finish issue updates interrupted in the previous run
+        if: steps.history.outputs.state == 'undelivered'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/userspace-monitor/notify.py deliver "$RUNNER_TEMP/checkpoint.json"
+      - name: Prepare the checkpoint and issue updates
+        if: steps.history.outputs.state != 'retry'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OBSERVATION: ${{ needs.observe.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name "$OBSERVATION" --dir "$RUNNER_TEMP"
+          python ci/userspace-monitor/notify.py prepare "$RUNNER_TEMP/checkpoint.json" "$RUNNER_TEMP/current.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.history.outputs.state != 'retry'
+        with:
+          name: userspace-checkpoint-v1
+          path: ${{ runner.temp }}/checkpoint.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Deliver checkpointed issue updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/userspace-monitor/notify.py deliver "$RUNNER_TEMP/checkpoint.json"
