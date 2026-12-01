@@ -15,12 +15,24 @@ on:
 permissions: {}
 
 concurrency:
-  group: userspace-monitor
+  # Filtered events must not displace a pending release observation.
+  group: >-
+    ${{ (github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        contains(fromJSON('["push","schedule"]'), github.event.workflow_run.event))))
+        && 'userspace-monitor' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   observe:
-    if: github.ref == 'refs/heads/master'
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        contains(fromJSON('["push","schedule"]'), github.event.workflow_run.event)))
     runs-on: ubuntu-24.04
     permissions:
       contents: read

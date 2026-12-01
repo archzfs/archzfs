@@ -110,22 +110,25 @@ release tag's Git commit as permanent artifact identity.
 
 After a production Release run completes, a separate workflow verifies the
 current signed `experimental` database and `zfs-utils` archive. It compares
-installed file paths and per-file ELF shared-library requirements with the
-previous successful observation. A change at the same package version opens
-one tracking issue for that version. A higher version that carries the recorded
-changes closes the alert. Other paths and library requirements may evolve
-independently. See [#620](https://github.com/archzfs/archzfs/issues/620),
+installed paths and per-file ELF library requirements. A change at the same
+pacman version opens one issue for that version. Maintainers should review
+the rebuild and bump the stable utilities release as described under
+[Production Build](#production-build). A higher signed version gives pacman
+an upgrade and closes the alert, even when upstream renames files.
+See [#620](https://github.com/archzfs/archzfs/issues/620),
 [#623](https://github.com/archzfs/archzfs/issues/623) and
 [#670](https://github.com/archzfs/archzfs/issues/670).
 
-The monitor retains manifests, package and database digests, and release IDs
-in an Actions checkpoint for 90 days after each successful reconciliation.
-Establish the initial baseline by manually dispatching the monitor on master
-with `initialize` enabled. An invalid signature or download error fails the
-monitor independently of publication. If the checkpoint expires, review any
-open alerts before explicitly initializing a new baseline. Alerts whose
-comparison data expired need manual resolution. File contents, symbol versions, file modes and
-dynamically loaded plugins can change without altering this comparison.
+The maintainer merging the workflow should dispatch it on master with
+`initialize` enabled and verify that the first checkpoint was saved.
+Thereafter the maintainer checking a package release should also check its
+[monitor run](https://github.com/archzfs/archzfs/actions/workflows/userspace-monitor.yml). A failed
+verification leaves publication and the last verified baseline intact.
+Checkpoints retain both the observation and its intended issue updates for
+90 days. Retry a transient failure without initialization so the monitor can
+deliver outstanding updates. After expiry, review existing alerts, initialize
+a new baseline and resolve older alerts manually. Changes to file contents,
+symbol versions, modes and dynamically loaded plugins may escape detection.
 
 ## Related Repositories
 

@@ -29,11 +29,21 @@ class Issues:
     def __init__(self, repo):
         self.endpoint = f"repos/{repo}/issues"
 
+    def bot_entries(self, endpoint):
+        pages = subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint])
+        return [entry for page in json.loads(pages) for entry in page
+                if (entry.get("user") or {}).get("login") == "github-actions[bot]"]
+
     def list(self):
-        pages = subprocess.check_output(["gh", "api", "--paginate", "--slurp",
-                                         self.endpoint + "?state=all&creator=github-actions%5Bbot%5D&per_page=100"])
-        return [issue for page in json.loads(pages) for issue in page
-                if "pull_request" not in issue and issue["user"]["login"] == "github-actions[bot]"]
+        query = "?state=all&creator=github-actions%5Bbot%5D&per_page=100"
+        return [issue for issue in self.bot_entries(self.endpoint + query) if "pull_request" not in issue]
+
+    def comment_once(self, number, body):
+        endpoint = f"{self.endpoint}/{number}/comments"
+        if any(comment["body"] == body for comment in self.bot_entries(endpoint + "?per_page=100")):
+            return
+        subprocess.run(["gh", "api", "--silent", endpoint, "--input", "-"],
+                       input=json.dumps({"body": body}), text=True, check=True)
 
     def write(self, number=None, **fields):
         endpoint = self.endpoint if number is None else f"{self.endpoint}/{number}"
@@ -41,14 +51,7 @@ class Issues:
                         endpoint, "--input", "-"], input=json.dumps(fields), text=True, check=True)
 
 
-MARKER = re.compile(r"^<!-- archzfs-userspace-v1 (\S+) -->$")
-
-
-def facts(manifest):
-    """Represent path presence and direct ELF requirements as individual facts."""
-    paths = {(path,) for path in manifest["paths"]}
-    libraries = {(path, library) for path, libraries in manifest["needed"].items() for library in libraries}
-    return paths | libraries
+MARKER = re.compile(r"^<!-- archzfs-userspace-v1 (\S+) -->\r?$", re.MULTILINE)
 
 
 def describe(repo, record):
@@ -58,22 +61,18 @@ def describe(repo, record):
 
 def prepare(repo, checkpoint, current):
     previous = checkpoint["observation"] if checkpoint else None
-    pending = dict(checkpoint["pending"]) if checkpoint else {}
+    pending = list(checkpoint["pending"]) if checkpoint else []
     version = current["version"]
     order = version_order(version, previous["version"]) if previous else 1
     if order < 0:
         raise ValueError("Published utilities version went backwards. Retaining the verified baseline.")
 
-    current_facts = facts(current["manifest"])
     delta = changes(previous["manifest"], current["manifest"]) if order == 0 else []
     operations = []
     if delta:
         label = next((v for v in pending if version_order(v, version) == 0), version)
-        changed = facts(previous["manifest"]) ^ current_facts
-        for values in pending.get(label, {}).values():
-            changed.update(map(tuple, values))
-        pending[label] = {"required": sorted(changed & current_facts),
-                          "absent": sorted(changed - current_facts)}
+        if label not in pending:
+            pending.append(label)
         evidence = "\n".join(delta)
         if len(evidence) > 16000:
             evidence = evidence[:16000] + "\n… (full manifests are in the workflow artifacts)"
@@ -83,12 +82,11 @@ def prepare(repo, checkpoint, current):
                 f"\n\nLatest changed paths and ELF requirements:\n\n```text\n{evidence}\n```")
         operations.append({"version": label, "state": "open", "body": body})
 
-    for label, expected in list(pending.items()):
-        if (version_order(version, label) > 0 and current_facts.issuperset(map(tuple, expected["required"]))
-                and current_facts.isdisjoint(map(tuple, expected["absent"]))):
-            note = f"Verified the recorded path and ELF requirement changes in {describe(repo, current)}."
+    for label in pending.copy():
+        if version_order(version, label) > 0:
+            note = f"Pacman now offers a higher version than `{label}`: {describe(repo, current)}."
             operations.append({"version": label, "state": "closed", "note": note})
-            del pending[label]
+            pending.remove(label)
     return {"observation": current, "pending": pending, "operations": operations}
 
 
@@ -97,7 +95,7 @@ def deliver(issues, checkpoint):
         return
     tracked = []
     for issue in issues.list():
-        marker = MARKER.fullmatch((issue["body"] or "").partition("\n")[0])
+        marker = MARKER.search(issue["body"] or "")
         if marker:
             tracked.append((marker[1], issue))
     for op in checkpoint["operations"]:
@@ -106,12 +104,16 @@ def deliver(issues, checkpoint):
         if op["state"] == "open":
             if issue is None:
                 issues.write(title=f"Review same-version rebuild of zfs-utils {version}", body=op["body"])
-            elif issue["state"] != "open" or issue["body"] != op["body"]:
-                issues.write(issue["number"], state="open", body=op["body"])
+            else:
+                if op["body"] not in (issue["body"] or ""):
+                    issues.comment_once(issue["number"], op["body"])
+                if issue["state"] != "open":
+                    issues.write(issue["number"], state="open")
         elif issue is None:
-            raise RuntimeError(f"Cannot locate the recorded issue for zfs-utils {version}")
+            print(f"::warning::Could not locate the alert for zfs-utils {version} to close it.")
         elif issue["state"] == "open":
-            issues.write(issue["number"], state="closed", state_reason="completed", body=issue["body"]+"\n\n"+op["note"])
+            issues.comment_once(issue["number"], op["note"])
+            issues.write(issue["number"], state="closed", state_reason="completed")
 
 
 if __name__ == "__main__":

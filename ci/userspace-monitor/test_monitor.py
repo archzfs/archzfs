@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from history import CHECKPOINT, restore, trusted
-from notify import changes, deliver, prepare
+from notify import Issues, changes, deliver, prepare
 from observe import snapshot
 
 
@@ -17,9 +17,15 @@ def reconcile(repo, store, previous, current):
 class Store:
     def __init__(self):
         self.items = []
+        self.comments = {}
 
     def list(self):
         return copy.deepcopy(self.items)
+
+    def comment_once(self, number, body):
+        comments = self.comments.setdefault(number, [])
+        if body not in comments:
+            comments.append(body)
 
     def write(self, number=None, **fields):
         if number is None:
@@ -46,25 +52,78 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(len(store.items), 1)
         self.assertEqual(store.items[0]["state"], "open")
         self.assertIn("libcrypto.so.3 -> libcrypto.so.4", store.items[0]["body"])
-        higher_old = dict(old, version="2.4.4-10")
-        checkpoint = reconcile("example/repo", store, checkpoint, higher_old)
-        self.assertEqual(store.items[0]["state"], "open")
-        higher_fixed = record("2.4.4-11", "libcrypto.so.4", new["manifest"]["paths"] + ["usr/bin/other"])
-        reconcile("example/repo", store, checkpoint, higher_fixed)
+        # An upstream version can replace the changed library and rename every path.
+        upstream = record("2.4.5-1", "libcrypto.so.3", ["usr/lib/new/path"])
+        upstream["manifest"]["needed"] = {"usr/lib/new/path": ["libcrypto.so.3"]}
+        closed = reconcile("example/repo", store, checkpoint, upstream)
         self.assertEqual(store.items[0]["state"], "closed")
+        self.assertEqual(closed["pending"], [])
+        self.assertIn("Pacman now offers a higher version", store.comments[1][0])
 
-    def test_interrupted_delivery_then_higher_version(self):
+    def test_legacy_checkpoint_with_an_older_unresolved_alert(self):
+        current = record("2-1", "c", [])
+        legacy = {"observation": current, "operations": [],
+                  "pending": {"1-1": {"required": [["missing-path"]], "absent": []}}}
+        saved = prepare("repo", legacy, current)
+        self.assertEqual(saved["pending"], [])
+        self.assertEqual([(op["state"], op["version"]) for op in saved["operations"]], [("closed", "1-1")])
+
+    def test_failed_delivery_then_published_contents_revert(self):
+        store = Store()
+        old = record("1-1", "a", [])
+        initial = prepare("repo", None, old)
+        saved = prepare("repo", initial, record("1-1", "b", []))
+        with patch.object(store, "write", side_effect=RuntimeError("API unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "API unavailable"):
+                deliver(store, saved)
+        # Deliver the saved change before handling the reverted publication.
+        deliver(store, saved)
+        reverted = prepare("repo", saved, old)
+        deliver(store, reverted)
+        deliver(store, reverted)
+        self.assertEqual(len(store.items), 1)
+        self.assertIn("a -> b", store.items[0]["body"])
+        self.assertEqual(len(store.comments[1]), 1)
+        self.assertIn("b -> a", store.comments[1][0])
+
+    def test_maintainer_edits_and_replay(self):
+        store = Store()
+        first = prepare("repo", None, record("1-1", "a", []))
+        opened = reconcile("repo", store, first, record("1-1", "b", []))
+        body = "Maintainer note.\r\n" + store.items[0]["body"].replace("\n", "\r\n")
+        store.items[0]["body"] = body
+        update = prepare("repo", opened, record("1-1", "c", []))
+        deliver(store, update)
+        deliver(store, update)
+        closed = prepare("repo", update, record("1-2", "d", []))
+        # Close comment succeeded, but the state update failed. Retry both.
+        with patch.object(store, "write", side_effect=RuntimeError("API unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "API unavailable"):
+                deliver(store, closed)
+        deliver(store, closed)
+        self.assertEqual(len(store.items), 1)
+        self.assertEqual(store.items[0]["body"], body)
+        self.assertEqual(store.items[0]["state"], "closed")
+        self.assertEqual(len(store.comments[1]), 2)
+
+    def test_comment_retry_ignores_deleted_authors(self):
+        comments = b'[ [{"user":null,"body":"other"},{"user":{"login":"github-actions[bot]"},"body":"seen"}] ]'
+        with patch("notify.subprocess.check_output", return_value=comments), patch("notify.subprocess.run") as post:
+            Issues("repo").comment_once(1, "seen")
+            post.assert_not_called()
+
+    def test_missing_issue_does_not_block_next_alert(self):
         store = Store()
         initial = prepare("repo", None, record("1-1", "a", []))
-        saved = prepare("repo", initial, record("1-1", "b", []))
-        deliver(store, saved)
-        # Replay persisted intent after an interrupted job, then process the next observation.
-        deliver(store, saved)
-        fixed = prepare("repo", saved, record("1-2", "b", []))
-        deliver(store, fixed)
-        deliver(store, fixed)
-        self.assertEqual([issue["state"] for issue in store.items], ["closed"])
-        self.assertEqual(store.items[0]["body"].count("Verified the recorded"), 1)
+        saved = reconcile("repo", store, initial, record("1-1", "b", []))
+        store.items.clear()
+        higher = prepare("repo", saved, record("2-1", "c", []))
+        with patch("builtins.print") as warning:
+            deliver(store, higher)
+            warning.assert_called_once()
+        reconcile("repo", store, higher, record("2-1", "d", []))
+        self.assertEqual(store.items[0]["state"], "open")
+        self.assertIn("2-1", store.items[0]["title"])
 
     def test_equivalent_versions_and_successive_changes(self):
         store = Store()
@@ -75,7 +134,7 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "backwards"):
             reconcile("repo", store, checkpoint, record("1-0", "b", ["new"]))
         checkpoint = reconcile("repo", store, checkpoint, record("1-2", "a", ["new"]))
-        self.assertEqual(store.items[0]["state"], "open")
+        self.assertEqual(store.items[0]["state"], "closed")
         reconcile("repo", store, checkpoint, record("1-3", "b", ["new", "other"]))
         self.assertEqual(store.items[0]["state"], "closed")
 
@@ -97,9 +156,24 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(restore("repo", 1, "master", 11, 6, "tmp", False), "undelivered")
             with self.assertRaisesRegex(RuntimeError, "newer"):
                 restore("repo", 1, "master", 9, 4, "tmp", False)
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                restore("repo", 1, "master", 11, 6, "tmp", True)
             artifact["expired"] = True
             with self.assertRaisesRegex(RuntimeError, "retained"):
                 restore("repo", 1, "master", 11, 6, "tmp", False)
+
+    def test_skipped_workflow_does_not_hide_retained_checkpoint(self):
+        def run(id):
+            return {"event": "workflow_run", "repository": {"id": 1}, "head_repository": {"id": 1},
+                    "head_branch": "master", "id": id, "run_number": id, "conclusion": "success"}
+        def read_pages(endpoint, key):
+            if key == "workflow_runs":
+                return iter([run(5), run(4)])
+            if key == "jobs":
+                return iter([{"name": "notify", "conclusion": "skipped"}])
+            return iter([] if "/5/" in endpoint else [{"name": CHECKPOINT, "expired": False}])
+        with patch("history.pages", read_pages), patch("history.subprocess.run"):
+            self.assertEqual(restore("repo", 1, "master", 6, 6, "tmp", False), "restored")
 
     def test_python_relocation_and_metadata_churn(self):
         old = record("1-1", "libc.so.6", ["usr/lib/python3.13/site-packages/zfs.py"])

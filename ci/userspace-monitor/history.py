@@ -37,10 +37,17 @@ def restore(repo, repo_id, branch, run_id, run_number, directory, initialize):
             continue
         artifacts = pages(f"{api}/runs/{run['id']}/artifacts?name={CHECKPOINT}", "artifacts")
         artifact = next((artifact for artifact in artifacts if artifact["name"] == CHECKPOINT), None)
+        if not artifact and run["conclusion"] == "success":
+            # A filtered completion can skip both jobs without ever writing a checkpoint.
+            jobs = pages(f"{api}/runs/{run['id']}/jobs", "jobs")
+            if not any(job["name"] == "notify" and job["conclusion"] == "success" for job in jobs):
+                continue
         if artifact or run["conclusion"] == "success":
             if run["run_number"] > run_number:
                 raise RuntimeError("A newer monitor run has finished. Use a fresh dispatch.")
             if artifact and not artifact["expired"]:
+                if initialize and run["id"] != run_id:
+                    raise RuntimeError("A retained checkpoint already exists. Dispatch again without initialize.")
                 subprocess.run(["gh", "run", "download", str(run["id"]), "--repo", repo,
                                 "--name", CHECKPOINT, "--dir", directory], check=True)
                 if run["id"] == run_id:
