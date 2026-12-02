@@ -131,7 +131,7 @@
   `failover` assets when their builds fail.
 - `all` excludes `iso` and `vfio`. `-s` excludes Git and RC package variants.
 - Direct `build.sh` use requires root, Arch package tooling,
-  `clean-chroot-manager`, network access, and the configured non-root
+  Arch `devtools`, network access, and the configured non-root
   `buildbot` account.
 - Although listed in `build.sh --help`, `test` and `update-test` are parsed but
   have no execution path. Do not report them as validation.

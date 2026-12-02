@@ -43,13 +43,12 @@ fi
 sudo chown -R buildbot:buildbot /src
 cd /src
 
-sed -i "/^THREADS=/s/9/$(nproc)/" ~/.config/clean-chroot-manager.conf
-sudo ccm d || true
+output_dir=$(mktemp -d)
 
 sudo bash build.sh -s -d -u all update
 
 build() {
-    sudo bash build.sh -s -d "$1" make
+    sudo ARCHZFS_OUTPUT_DIR="$output_dir" bash build.sh -s -d "$1" make
 }
 
 failover() {
@@ -85,7 +84,7 @@ failover() {
             curl -f -o "${tmp_file}" -L "${FAILOVER_BASE_URL}/${pkgfile}"
             curl -f -o "${tmp_file}.sig" -L "${FAILOVER_BASE_URL}/${pkgfile}.sig"
             gpg --verify "${tmp_file}.sig" "${tmp_file}"
-            sudo mv "${tmp_file}" "/scratch/.buildroot/root/repo/${pkgfile}"
+            mv "${tmp_file}" "${output_dir}/${pkgfile}"
             set +x
         fi
     done
@@ -107,8 +106,8 @@ build zen || failover zfs-linux-zen
 
 rm -rf /src/repo
 mkdir -p /src/repo
-sudo chmod -v 644 /scratch/.buildroot/root/repo/*.pkg.tar*
-cp -v /scratch/.buildroot/root/repo/*.pkg.tar* /src/repo/
+sudo chmod -v 644 "${output_dir}"/*.pkg.tar*
+cp -v "${output_dir}"/*.pkg.tar* /src/repo/
 
 cd /src/repo
 # Ensure we do not have any stray signatures around

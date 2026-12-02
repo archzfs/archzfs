@@ -13,6 +13,17 @@ current build and release system, while the [roadmap](docs/roadmap.md) records
 maintainer direction and unresolved policy. Contributors and automation agents
 should also read the repository's [agent instructions](AGENTS.md).
 
+## Build your own packages
+
+Use a disposable checkout. The privileged container generates packaging files and recursively changes ownership of the mounted checkout. Run these commands from its root on a machine with Docker and network access:
+
+```sh
+docker build -t archzfs-builder build-container
+docker run --privileged --rm -e FAILOVER_RELEASE_NAME=failover -v "$PWD:/src" archzfs-builder
+```
+
+The unsigned Pacman repository is written to `repo/`. As in CI, if a kernel build fails, the builder can copy previously signed packages for that flavour from ArchZFS. For a local experiment that requires every package to build from your changes, pass `-e FAILOVER_RELEASE_NAME=` instead. To try another released OpenZFS version, change `openzfs_version` and the matching source archive SHA-256 in `conf.sh` before running the container.
+
 ## Licenses
 
 The license of the Arch Linux package sources is MIT.

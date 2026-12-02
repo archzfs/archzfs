@@ -41,7 +41,9 @@ The container performs the following sequence:
    release key.
 2. Download and verify the signed repository database from the mutable
    `failover` release.
-3. Recreate the clean build chroot and generate stable PKGBUILDs.
+3. Create a devtools base chroot with `mkarchroot` and generate stable PKGBUILDs.
+   Each package builds in a clean working copy with `makechrootpkg`. The DKMS
+   and kernel builds install the freshly built core utilities with its `-I` option.
 4. Build the `zfs-utils` package base and `zfs-dkms`; either failure aborts the
    release. The utility package base emits both `zfs-utils` and `zfs-tests`.
 5. Build modules for LTS, standard, hardened, and zen kernels.
