@@ -1,6 +1,9 @@
 name: Monitor published zfs-utils
 
 on:
+  # A Release completion only tells us when to look. The observe job checks the
+  # repository, branch, workflow path and event, then uses default-branch code
+  # to verify the signed public package. No job consumes the triggering run's artifacts.
   workflow_run:
     workflows: [Release]
     types: [completed]
@@ -66,8 +69,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read
-      issues: write
+      actions: read  # Read monitor run history and download its observations and checkpoints.
+      issues: write  # Open, update and close the monitor's rebuild alerts.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,7 +102,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Deliver checkpointed issue updates
-        # A rejected observation leaves the restored checkpoint intact.
+        # Prepare replaces checkpoint.json atomically. If it rejects an observation,
+        # deliver any updates still in the restored checkpoint. The failed prepare
+        # step keeps the run red even when those updates succeed.
         if: success() || (failure() && steps.prepare.outcome == 'failure' && steps.history.outputs.state == 'undelivered')
         env:
           GH_TOKEN: ${{ github.token }}

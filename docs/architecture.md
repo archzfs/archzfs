@@ -127,13 +127,21 @@ verification leaves publication and the last verified baseline intact.
 Checkpoints retain both the observation and its intended issue updates for
 90 days. During an issue API outage, each fresh observation carries outstanding
 updates forward in order. Retry a transient failure without initialization.
-If delivery is permanently blocked, download the affected checkpoints and
-reconcile their issue updates manually before deleting any failed run’s
-checkpoint. A fresh dispatch resumes from the most recent remaining eligible
-checkpoint, which may itself contain outstanding updates. After expiry, review
-existing alerts, initialize a new baseline and resolve older alerts manually.
+
+If delivery is permanently blocked, identify each failed run whose checkpoint
+carries the blocked update, including the run that first saved it. Download
+those checkpoints and reconcile their issue updates manually. To resume from
+before the blockage, delete the `userspace-checkpoint-v1` artifact from each
+of those runs. A fresh dispatch then restores the newest eligible checkpoint
+before the blockage, usually the last successful run’s checkpoint. If no
+baseline can be restored, including after expiry, review existing alerts,
+initialize a new baseline and resolve older alerts manually.
+
 Changes to file contents, symbol versions, modes and dynamically loaded
 plugins may escape detection.
+
+To run the monitor’s unit tests, install `vercmp` and run
+`python3 -m unittest discover -s ci/userspace-monitor` from the repository root.
 
 ## Related Repositories
 
