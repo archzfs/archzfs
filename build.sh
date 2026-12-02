@@ -179,7 +179,8 @@ prepare_chroot() {
         mkarchroot -C /usr/share/devtools/pacman.conf.d/extra.conf \
             -M /usr/share/devtools/makepkg.conf.d/x86_64.conf "$build_root/root" base-devel
     elif have_command update_chroot; then
-        arch-nspawn "$build_root/root" pacman -Syu --noconfirm
+        # makechrootpkg holds a shared lock while copying the base.
+        flock "$build_root/root.lock" arch-nspawn "$build_root/root" pacman -Syu --noconfirm
     fi
 }
 
@@ -187,7 +188,7 @@ build_in_chroot() (
     local utils_name=${zfs_utils_pkgname%%=*}
     local utils_dir="$script_dir/packages/_utils/$utils_name"
     local archive
-    local -a utils=() args=()
+    local -a utils=() args=() products
     cd "$script_dir/packages/$kernel_name/$pkg" || return 1
 
     if [[ $kernel_name != _utils ]]; then
@@ -205,12 +206,18 @@ build_in_chroot() (
     fi
 
     PKGDEST="$PWD" PACKAGER='ArchZFS Project (https://github.com/archzfs)' \
-        MAKEFLAGS="-j$(nproc)" makechrootpkg -c -u -r "$build_root" \
+        MAKEFLAGS="-j$(nproc)" nice -n 19 makechrootpkg -c -u -r "$build_root" \
         -U "$makepkg_nonpriv_user" "${args[@]}" || return 1
+
+    products=(./*.pkg.tar.zst)
+    if [[ ! -f ${products[0]} ]]; then
+        error "No package archives produced for $pkg"
+        return 1
+    fi
 
     # Collect only packages from a successful build, including split/debug outputs.
     if [[ -n ${ARCHZFS_OUTPUT_DIR:-} ]]; then
-        cp -- ./*.pkg.tar.zst "$ARCHZFS_OUTPUT_DIR/"
+        cp -- "${products[@]}" "$ARCHZFS_OUTPUT_DIR/"
     fi
 )
 
