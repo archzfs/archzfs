@@ -1,12 +1,7 @@
 #!/bin/bash
 
 
-#
-# This script builds the archzfs packages in a clean clean chroot environment.
-#
-# clean-chroot-manager (https://github.com/graysky2/clean-chroot-manager) is required!
-#
-
+# Build ArchZFS packages in a clean Arch devtools chroot.
 
 args=("$@")
 script_name=$(basename $0)
@@ -175,10 +170,61 @@ generate_package_files() {
 }
 
 
+# The base chroot is shared by the separate per-mode invocations in CI.
+build_root=/var/lib/archbuild/archzfs
+
+prepare_chroot() {
+    if [[ ! -d "$build_root/root" ]]; then
+        mkdir -p "$build_root" || return 1
+        mkarchroot -C /usr/share/devtools/pacman.conf.d/extra.conf \
+            -M /usr/share/devtools/makepkg.conf.d/x86_64.conf "$build_root/root" base-devel
+    elif have_command update_chroot; then
+        # makechrootpkg holds a shared lock while copying the base.
+        flock "$build_root/root.lock" arch-nspawn "$build_root/root" pacman -Syu --noconfirm
+    fi
+}
+
+build_in_chroot() (
+    local utils_name=${zfs_utils_pkgname%%=*}
+    local utils_dir="$script_dir/packages/_utils/$utils_name"
+    local archive
+    local -a utils=() install_args=() products
+    cd "$script_dir/packages/$kernel_name/$pkg" || return 1
+
+    if [[ $kernel_name != _utils ]]; then
+        for archive in "$utils_dir/$utils_name"-*.pkg.tar.zst; do
+            [[ -f $archive ]] || continue
+            if [[ $(pacman -Qqp "$archive") == "$utils_name" ]]; then
+                utils+=("$archive")
+            fi
+        done
+        if (( ${#utils[@]} != 1 )); then
+            error "Expected one built $utils_name archive in $utils_dir. Build utilities first."
+            return 1
+        fi
+        install_args+=(-I "${utils[0]}")
+    fi
+
+    PKGDEST="$PWD" PACKAGER='ArchZFS Project (https://github.com/archzfs)' \
+        MAKEFLAGS="-j$(nproc)" nice -n 19 makechrootpkg -c -u -r "$build_root" \
+        -U "$makepkg_nonpriv_user" "${install_args[@]}" || return 1
+
+    products=(./*.pkg.tar.zst)
+    if [[ ! -f ${products[0]} ]]; then
+        error "No package archives produced for $pkg"
+        return 1
+    fi
+
+    # Collect only packages from a successful build, including split/debug outputs.
+    if [[ -n ${ARCHZFS_OUTPUT_DIR:-} ]]; then
+        cp -- "${products[@]}" "$ARCHZFS_OUTPUT_DIR/"
+    fi
+)
+
 build_packages() {
     for pkg in "${pkg_list[@]}"; do
 
-        if check_skip_build $pkg; then
+        if [[ -z ${ARCHZFS_OUTPUT_DIR:-} ]] && check_skip_build "$pkg"; then
             msg "skipping"
             continue;
         fi
@@ -188,7 +234,7 @@ build_packages() {
         # Cleanup all previously built packages for the current package
         cleanup ${pkg}
 
-        run_cmd "cd \"${script_dir}/packages/${kernel_name}/${pkg}\" && ccm s"
+        run_cmd "build_in_chroot"
         if [[ ${run_cmd_return} -ne 0 ]]; then
             error "A problem occurred building the package"
             exit 1
@@ -285,9 +331,10 @@ if have_command "update_sums"; then
 fi
 
 
-if have_command "update_chroot"; then
-    msg "Updating the clean chroot..."
-    run_cmd "ccm u"
+if have_command "update_chroot" || have_command "make"; then
+    msg "Preparing the clean chroot..."
+    run_cmd "prepare_chroot"
+    (( run_cmd_return == 0 )) || exit 1
 fi
 
 for (( i = 0; i < ${#modes[@]}; i++ )); do

@@ -230,12 +230,11 @@ The repository predates the current GitHub release architecture and contains
 substantial complexity from older operating models. Before proposing a broad
 refactor, inventory the requirements and exact call graph of the supported
 production path, identify complexity that no longer serves current needs, and
-evaluate smaller and more direct implementations, including closer use of Arch
-`devtools` where appropriate.
+evaluate smaller and more direct implementations, beyond the current clean-chroot build with Arch
+`devtools`.
 
 Any redesign needs its own proposal, migration plan, and validation strategy.
-This roadmap does not assume that `clean-chroot-manager` should be removed, that
-a particular replacement is sufficient, or that old-looking code is unused.
+Trace old-looking code through the supported build before deciding to remove it.
 
 ## Open Policy Questions
 
