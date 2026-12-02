@@ -22,7 +22,7 @@ docker build -t archzfs-builder build-container
 docker run --privileged --rm -e FAILOVER_RELEASE_NAME=failover -v "$PWD:/src" archzfs-builder
 ```
 
-The unsigned Pacman repository is written to `repo/`. As in CI, if a kernel build fails, the builder can copy previously signed packages for that flavour from ArchZFS. For a local experiment that requires every package to build from your changes, pass `-e FAILOVER_RELEASE_NAME=` instead. To try another released OpenZFS version, change `openzfs_version` and the matching source archive SHA-256 in `conf.sh` before running the container.
+The unsigned Pacman repository is written to `repo/`. As in CI, if a kernel build fails, the builder can copy previously signed packages for that flavour from ArchZFS. To try another released OpenZFS version, change `openzfs_version` and the matching source archive SHA-256 in `conf.sh`. When testing a different version or any change that requires every package to be built locally, pass `-e FAILOVER_RELEASE_NAME=` instead. This makes a failed kernel build visible and avoids mixing modules from the published release with your local utilities.
 
 ## Licenses
 
