@@ -1,4 +1,10 @@
 import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from unittest.mock import patch
@@ -135,6 +141,22 @@ class MonitorTest(unittest.TestCase):
         self.assertIn("b -> a", store.comments[2][0])
         self.assertEqual(prepare("repo", recovered, original)["operations"], [])
 
+    def test_rollback_leaves_undelivered_checkpoint_available(self):
+        baseline = prepare("repo", None, record("1-2", "a", []))
+        saved = prepare("repo", baseline, record("1-2", "b", []))
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory, "checkpoint.json")
+            observation = Path(directory, "current.json")
+            original = json.dumps(saved).encode()
+            checkpoint.write_bytes(original)
+            observation.write_text(json.dumps(record("1-1", "a", [])))
+            result = subprocess.run([sys.executable, Path(__file__).with_name("notify.py"), "prepare",
+                                     checkpoint, observation, "undelivered"], capture_output=True,
+                                    text=True, env=dict(os.environ, GITHUB_REPOSITORY="repo"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("went backwards", result.stderr)
+            self.assertEqual(checkpoint.read_bytes(), original)
+
     def test_retry_after_partially_delivered_open_and_close(self):
         store = Store()
         baseline = prepare("repo", None, record("1-1", "a", []))
@@ -152,7 +174,9 @@ class MonitorTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "POST failed"):
                 deliver(store, batch)
         self.assertEqual([issue["state"] for issue in store.items], ["closed"])
-        deliver(store, batch)
+        with patch.object(store, "write", wraps=store.write) as update:
+            deliver(store, batch)
+            update.assert_not_called()
         self.assertEqual([issue["state"] for issue in store.items], ["closed", "open"])
         self.assertEqual(len(store.comments[1]), 1)
 

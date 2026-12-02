@@ -81,6 +81,7 @@ jobs:
       - name: Install Arch's package version comparator
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends makepkg
       - name: Prepare the checkpoint and issue updates
+        id: prepare
         if: steps.history.outputs.state != 'retry'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,6 +99,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Deliver checkpointed issue updates
+        # A rejected observation leaves the restored checkpoint intact.
+        if: success() || (failure() && steps.prepare.outcome == 'failure' && steps.history.outputs.state == 'undelivered')
         env:
           GH_TOKEN: ${{ github.token }}
         run: python ci/userspace-monitor/notify.py deliver "$RUNNER_TEMP/checkpoint.json"

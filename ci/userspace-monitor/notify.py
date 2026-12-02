@@ -97,6 +97,9 @@ def prepare(repo, checkpoint, current, *, undelivered=False):
 def deliver(issues, checkpoint):
     if not checkpoint["operations"]:
         return
+    # prepare retains each alert's original version label through closure.
+    # Replay every piece of evidence, but only reopen alerts that end open.
+    final_state = {op["version"]: op["state"] for op in checkpoint["operations"]}
     tracked = []
     for issue in issues.list():
         marker = MARKER.search(issue["body"] or "")
@@ -112,7 +115,7 @@ def deliver(issues, checkpoint):
             else:
                 if op["body"] not in (issue["body"] or ""):
                     issues.comment_once(issue["number"], op["body"])
-                if issue["state"] != "open":
+                if issue["state"] != "open" and final_state[version] == "open":
                     issues.write(issue["number"], state="open")
                     issue["state"] = "open"
         elif issue is None:
@@ -131,7 +134,10 @@ if __name__ == "__main__":
     if command == "prepare":
         current = json.loads(Path(args[0]).read_text())
         result = prepare(repo, checkpoint, current, undelivered=args[1] == "undelivered")
-        checkpoint_path.write_text(json.dumps(result, sort_keys=True))
+        # On preparation failure the workflow may still deliver the restored file.
+        staged = checkpoint_path.with_suffix(".tmp")
+        staged.write_text(json.dumps(result, sort_keys=True))
+        staged.replace(checkpoint_path)
     elif command == "deliver":
         deliver(Issues(repo), checkpoint)
     else:
