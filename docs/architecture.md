@@ -112,6 +112,43 @@ pull-request workflow no longer updates it, and it is not an active channel.
 Consumers must verify repository and package signatures rather than treating a
 release tag's Git commit as permanent artifact identity.
 
+### Published utilities monitor
+
+After a production Release run completes, a separate workflow verifies the
+current signed `experimental` database and `zfs-utils` archive. It compares
+installed paths and per-file ELF library requirements. A change at the same
+pacman version opens one issue for that version. Maintainers should review
+the rebuild and bump the stable utilities release as described under
+[Production Build](#production-build). A higher signed version gives pacman
+an upgrade and closes the alert, even when upstream renames files.
+See [#620](https://github.com/archzfs/archzfs/issues/620),
+[#623](https://github.com/archzfs/archzfs/issues/623) and
+[#670](https://github.com/archzfs/archzfs/issues/670).
+
+The maintainer merging the workflow should dispatch it on master with
+`initialize` enabled and verify that the first checkpoint was saved.
+Thereafter the maintainer checking a package release should also check its
+[monitor run](https://github.com/archzfs/archzfs/actions/workflows/userspace-monitor.yml). A failed
+verification leaves publication and the last verified baseline intact.
+Checkpoints retain both the observation and its intended issue updates for
+90 days. During an issue API outage, each fresh observation carries outstanding
+updates forward in order. Retry a transient failure without initialization.
+
+If delivery is permanently blocked, identify each failed run whose checkpoint
+carries the blocked update, including the run that first saved it. Download
+those checkpoints and reconcile their issue updates manually. To resume from
+before the blockage, delete the `userspace-checkpoint-v1` artifact from each
+of those runs. A fresh dispatch then restores the newest eligible checkpoint
+before the blockage, usually the last successful run’s checkpoint. If no
+baseline can be restored, including after expiry, review existing alerts,
+initialize a new baseline and resolve older alerts manually.
+
+Changes to file contents, symbol versions, modes and dynamically loaded
+plugins may escape detection.
+
+To run the monitor’s unit tests, install `vercmp` and run
+`python3 -m unittest discover -s ci/userspace-monitor` from the repository root.
+
 ## Related Repositories
 
 ### archzfs-testing

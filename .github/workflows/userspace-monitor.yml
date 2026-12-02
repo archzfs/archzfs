@@ -1,0 +1,111 @@
+name: Monitor published zfs-utils
+
+on:
+  # A Release completion only tells us when to look. The observe job checks the
+  # repository, branch, workflow path and event, then uses default-branch code
+  # to verify the signed public package. No job consumes the triggering run's artifacts.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      initialize:
+        type: boolean
+        description: Establish a first baseline or recover after checkpoint expiry
+        default: false
+
+permissions: {}
+
+concurrency:
+  # Keep this eligibility check and observe.if in sync with the Release triggers.
+  # Filtered events must not displace a pending release observation.
+  group: >-
+    ${{ (github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        contains(fromJSON('["push","schedule"]'), github.event.workflow_run.event))))
+        && 'userspace-monitor' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        contains(fromJSON('["push","schedule"]'), github.event.workflow_run.event)))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.observation.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the public release and inspect the package
+        id: observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys 3A9917BF0DED5C13F69AC68FABEC0A1208037BE9
+          python ci/userspace-monitor/observe.py > current.json
+          echo "name=userspace-observation-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.observation.outputs.name }}
+          path: current.json
+          if-no-files-found: error
+          retention-days: 7
+
+  notify:
+    needs: observe
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read  # Read monitor run history and download its observations and checkpoints.
+      issues: write  # Open, update and close the monitor's rebuild alerts.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the last checkpoint
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INITIALIZE: ${{ inputs.initialize && 'true' || 'false' }}
+        run: python ci/userspace-monitor/history.py
+      - name: Install Arch's package version comparator
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends makepkg
+      - name: Prepare the checkpoint and issue updates
+        id: prepare
+        if: steps.history.outputs.state != 'retry'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HISTORY: ${{ steps.history.outputs.state }}
+          OBSERVATION: ${{ needs.observe.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name "$OBSERVATION" --dir "$RUNNER_TEMP"
+          python ci/userspace-monitor/notify.py prepare "$RUNNER_TEMP/checkpoint.json" "$RUNNER_TEMP/current.json" "$HISTORY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.history.outputs.state != 'retry'
+        with:
+          name: userspace-checkpoint-v1
+          path: ${{ runner.temp }}/checkpoint.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Deliver checkpointed issue updates
+        # Prepare replaces checkpoint.json atomically. If it rejects an observation,
+        # deliver any updates still in the restored checkpoint. The failed prepare
+        # step keeps the run red even when those updates succeed.
+        if: success() || (failure() && steps.prepare.outcome == 'failure' && steps.history.outputs.state == 'undelivered')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/userspace-monitor/notify.py deliver "$RUNNER_TEMP/checkpoint.json"
