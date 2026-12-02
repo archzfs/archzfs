@@ -188,7 +188,7 @@ build_in_chroot() (
     local utils_name=${zfs_utils_pkgname%%=*}
     local utils_dir="$script_dir/packages/_utils/$utils_name"
     local archive
-    local -a utils=() args=() products
+    local -a utils=() install_args=() products
     cd "$script_dir/packages/$kernel_name/$pkg" || return 1
 
     if [[ $kernel_name != _utils ]]; then
@@ -202,12 +202,12 @@ build_in_chroot() (
             error "Expected one built $utils_name archive in $utils_dir. Build utilities first."
             return 1
         fi
-        args+=(-I "${utils[0]}")
+        install_args+=(-I "${utils[0]}")
     fi
 
     PKGDEST="$PWD" PACKAGER='ArchZFS Project (https://github.com/archzfs)' \
         MAKEFLAGS="-j$(nproc)" nice -n 19 makechrootpkg -c -u -r "$build_root" \
-        -U "$makepkg_nonpriv_user" "${args[@]}" || return 1
+        -U "$makepkg_nonpriv_user" "${install_args[@]}" || return 1
 
     products=(./*.pkg.tar.zst)
     if [[ ! -f ${products[0]} ]]; then
