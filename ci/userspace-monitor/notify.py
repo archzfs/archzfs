@@ -120,10 +120,11 @@ def deliver(issues, checkpoint):
                     issue["state"] = "open"
         elif issue is None:
             print(f"::warning::Could not locate the alert for zfs-utils {version} to close it.")
-        elif issue["state"] == "open":
+        else:
             issues.comment_once(issue["number"], op["note"])
-            issues.write(issue["number"], state="closed", state_reason="completed")
-            issue["state"] = "closed"
+            if issue["state"] == "open":
+                issues.write(issue["number"], state="closed", state_reason="completed")
+                issue["state"] = "closed"
 
 
 if __name__ == "__main__":

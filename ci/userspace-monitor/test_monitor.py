@@ -94,6 +94,19 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(len(store.comments[1]), 1)
         self.assertIn("b -> a", store.comments[1][0])
 
+    def test_manually_closed_issue_receives_queued_resolution_evidence(self):
+        store = Store()
+        baseline = prepare("repo", None, record("1-1", "a", []))
+        opened = reconcile("repo", store, baseline, record("1-1", "b", []))
+        store.write(1, state="closed")
+        changed = prepare("repo", opened, record("1-1", "c", []))
+        closed = prepare("repo", changed, record("1-2", "d", []), undelivered=True)
+        with patch.object(store, "write", wraps=store.write) as update:
+            deliver(store, closed)
+            deliver(store, closed)
+            update.assert_not_called()
+        self.assertEqual(store.comments[1], [changed["operations"][0]["body"], closed["operations"][-1]["note"]])
+
     def test_maintainer_edits_and_replay(self):
         store = Store()
         first = prepare("repo", None, record("1-1", "a", []))
