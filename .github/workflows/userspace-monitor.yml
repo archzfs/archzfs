@@ -15,6 +15,7 @@ on:
 permissions: {}
 
 concurrency:
+  # Keep this eligibility check and observe.if in sync with the Release triggers.
   # Filtered events must not displace a pending release observation.
   group: >-
     ${{ (github.ref == 'refs/heads/master' &&
@@ -71,7 +72,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Restore the last reconciled observation
+      - name: Restore the last checkpoint
         id: history
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,20 +80,16 @@ jobs:
         run: python ci/userspace-monitor/history.py
       - name: Install Arch's package version comparator
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends makepkg
-      - name: Finish issue updates interrupted in the previous run
-        if: steps.history.outputs.state == 'undelivered'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/userspace-monitor/notify.py deliver "$RUNNER_TEMP/checkpoint.json"
       - name: Prepare the checkpoint and issue updates
         if: steps.history.outputs.state != 'retry'
         env:
           GH_TOKEN: ${{ github.token }}
+          HISTORY: ${{ steps.history.outputs.state }}
           OBSERVATION: ${{ needs.observe.outputs.artifact }}
         run: |
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" --name "$OBSERVATION" --dir "$RUNNER_TEMP"
-          python ci/userspace-monitor/notify.py prepare "$RUNNER_TEMP/checkpoint.json" "$RUNNER_TEMP/current.json"
+          python ci/userspace-monitor/notify.py prepare "$RUNNER_TEMP/checkpoint.json" "$RUNNER_TEMP/current.json" "$HISTORY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.history.outputs.state != 'retry'
         with:

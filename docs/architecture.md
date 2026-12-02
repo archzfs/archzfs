@@ -125,10 +125,15 @@ Thereafter the maintainer checking a package release should also check its
 [monitor run](https://github.com/archzfs/archzfs/actions/workflows/userspace-monitor.yml). A failed
 verification leaves publication and the last verified baseline intact.
 Checkpoints retain both the observation and its intended issue updates for
-90 days. Retry a transient failure without initialization so the monitor can
-deliver outstanding updates. After expiry, review existing alerts, initialize
-a new baseline and resolve older alerts manually. Changes to file contents,
-symbol versions, modes and dynamically loaded plugins may escape detection.
+90 days. During an issue API outage, each fresh observation carries outstanding
+updates forward in order. Retry a transient failure without initialization.
+If delivery is permanently blocked, download the affected checkpoints and
+reconcile their issue updates manually before deleting any failed run’s
+checkpoint. A fresh dispatch resumes from the most recent remaining eligible
+checkpoint, which may itself contain outstanding updates. After expiry, review
+existing alerts, initialize a new baseline and resolve older alerts manually.
+Changes to file contents, symbol versions, modes and dynamically loaded
+plugins may escape detection.
 
 ## Related Repositories
 

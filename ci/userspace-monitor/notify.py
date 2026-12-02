@@ -50,19 +50,6 @@ class Issues:
                                            input=json.dumps({"title": title, "body": body}), text=True)
         return json.loads(response)["number"]
 
-    def get(self, number, *, closing):
-        path = f"{self.endpoint}/{number}"
-        result = subprocess.run(["gh", "api", "--include", path], stdout=subprocess.PIPE, text=True)
-        headers, _, body = result.stdout.partition("\n\n")
-        status = headers.partition("\n")[0].split()
-        if closing and status[1:2] in (["404"], ["410"]):
-            return None
-        result.check_returncode()
-        issue = json.loads(body)
-        if issue["url"].endswith("/" + path) and (issue.get("user") or {}).get("login") == "github-actions[bot]":
-            return issue
-        return None
-
     def write(self, number, **fields):
         subprocess.run(["gh", "api", "--silent", "--method", "PATCH", f"{self.endpoint}/{number}", "--input", "-"],
                        input=json.dumps(fields), text=True, check=True)
@@ -76,7 +63,7 @@ def describe(repo, record):
             f"([monitor run](https://github.com/{repo}/actions/runs/{record['observer']}))")
 
 
-def prepare(repo, checkpoint, current):
+def prepare(repo, checkpoint, current, *, undelivered=False):
     previous = checkpoint["observation"] if checkpoint else None
     pending = list(checkpoint["pending"]) if checkpoint else []
     version = current["version"]
@@ -85,7 +72,7 @@ def prepare(repo, checkpoint, current):
         raise ValueError("Published utilities version went backwards. Retaining the verified baseline.")
 
     delta = changes(previous["manifest"], current["manifest"]) if order == 0 else []
-    operations = []
+    operations = list(checkpoint["operations"]) if undelivered else []
     if delta:
         label = next((v for v in pending if version_order(v, version) == 0), version)
         if label not in pending:
@@ -107,20 +94,11 @@ def prepare(repo, checkpoint, current):
     return {"observation": current, "pending": pending, "operations": operations}
 
 
-def deliver(issues, checkpoint, recent=()):
+def deliver(issues, checkpoint):
     if not checkpoint["operations"]:
-        return []
-    created = []
-    indexed = {issue["number"]: issue for issue in issues.list()}
-    # A fresh POST can take time to appear in the issue list. Use its returned
-    # number if a second delivery in this job needs the issue immediately.
-    for number in recent:
-        if number not in indexed:
-            issue = issues.get(number, closing=all(op["state"] == "closed" for op in checkpoint["operations"]))
-            if issue is not None:
-                indexed[number] = issue
+        return
     tracked = []
-    for issue in indexed.values():
+    for issue in issues.list():
         marker = MARKER.search(issue["body"] or "")
         if marker:
             tracked.append((marker[1], issue))
@@ -129,18 +107,20 @@ def deliver(issues, checkpoint, recent=()):
         issue = next((item for label, item in tracked if version_order(label, version) == 0), None)
         if op["state"] == "open":
             if issue is None:
-                created.append(issues.create(f"Review same-version rebuild of zfs-utils {version}", op["body"]))
+                number = issues.create(f"Review same-version rebuild of zfs-utils {version}", op["body"])
+                tracked.append((version, {"number": number, "body": op["body"], "state": "open"}))
             else:
                 if op["body"] not in (issue["body"] or ""):
                     issues.comment_once(issue["number"], op["body"])
                 if issue["state"] != "open":
                     issues.write(issue["number"], state="open")
+                    issue["state"] = "open"
         elif issue is None:
             print(f"::warning::Could not locate the alert for zfs-utils {version} to close it.")
         elif issue["state"] == "open":
             issues.comment_once(issue["number"], op["note"])
             issues.write(issue["number"], state="closed", state_reason="completed")
-    return created
+            issue["state"] = "closed"
 
 
 if __name__ == "__main__":
@@ -149,13 +129,10 @@ if __name__ == "__main__":
     checkpoint = json.loads(checkpoint_path.read_text())
     repo = os.environ["GITHUB_REPOSITORY"]
     if command == "prepare":
-        result = prepare(repo, checkpoint, json.loads(Path(args[0]).read_text()))
+        current = json.loads(Path(args[0]).read_text())
+        result = prepare(repo, checkpoint, current, undelivered=args[1] == "undelivered")
         checkpoint_path.write_text(json.dumps(result, sort_keys=True))
     elif command == "deliver":
-        receipts = checkpoint_path.with_name("created-issues.json")
-        recent = json.loads(receipts.read_text()) if receipts.exists() else []
-        created = deliver(Issues(repo), checkpoint, recent)
-        if created:
-            receipts.write_text(json.dumps(created))
+        deliver(Issues(repo), checkpoint)
     else:
         raise SystemExit(f"Unknown command {command}")

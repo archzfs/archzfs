@@ -1,5 +1,4 @@
 import copy
-import subprocess
 import unittest
 
 from unittest.mock import patch
@@ -32,9 +31,6 @@ class Store:
         number = len(self.items) + 1
         self.items.append(dict(number=number, state="open", title=title, body=body))
         return number
-
-    def get(self, number, *, closing):
-        return self.items[number-1].copy()
 
     def write(self, number, **fields):
         self.items[number-1].update(fields)
@@ -82,12 +78,10 @@ class MonitorTest(unittest.TestCase):
         with patch.object(store, "create", side_effect=RuntimeError("API unavailable")):
             with self.assertRaisesRegex(RuntimeError, "API unavailable"):
                 deliver(store, saved)
-        # Deliver the saved change before handling the reverted publication.
-        receipts = deliver(store, saved)
-        reverted = prepare("repo", saved, old)
-        with patch.object(store, "list", return_value=[]), patch.object(store, "get", wraps=store.get) as direct:
-            deliver(store, reverted, receipts)
-            direct.assert_called_once_with(1, closing=False)
+        reverted = prepare("repo", saved, old, undelivered=True)
+        with patch.object(store, "list", return_value=[]) as listing:
+            deliver(store, reverted)
+            listing.assert_called_once()
         deliver(store, reverted)
         self.assertEqual(len(store.items), 1)
         self.assertIn("a -> b", store.items[0]["body"])
@@ -120,17 +114,47 @@ class MonitorTest(unittest.TestCase):
             Issues("repo").comment_once(1, "seen")
             post.assert_not_called()
 
-    def test_receipt_lookup_distinguishes_absence_from_api_failure(self):
-        for status in (404, 410, 403, 503):
-            failed = subprocess.CompletedProcess(["gh"], 1, f"HTTP/2.0 {status} error\n\n{{}}")
-            with patch("notify.subprocess.run", return_value=failed):
-                if status in (404, 410):
-                    self.assertIsNone(Issues("repo").get(1, closing=True))
-                else:
-                    with self.assertRaises(subprocess.CalledProcessError):
-                        Issues("repo").get(1, closing=True)
-                with self.assertRaises(subprocess.CalledProcessError):
-                    Issues("repo").get(1, closing=False)
+    def test_failed_close_does_not_hide_next_versions_rebuild(self):
+        store = Store()
+        baseline = reconcile("repo", store, None, record("1-1", "x", []))
+        opened = reconcile("repo", store, baseline, record("1-1", "y", []))
+        original = record("1-2", "a", [])
+        closing = prepare("repo", opened, original)
+        with patch.object(store, "write", side_effect=RuntimeError("PATCH failed")):
+            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
+                deliver(store, closing)
+            changed = prepare("repo", closing, record("1-2", "b", []), undelivered=True)
+            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
+                deliver(store, changed)
+        recovered = prepare("repo", changed, original, undelivered=True)
+        self.assertEqual([(op["version"], op["state"]) for op in recovered["operations"]],
+                         [("1-1", "closed"), ("1-2", "open"), ("1-2", "open")])
+        deliver(store, recovered)
+        self.assertEqual([issue["state"] for issue in store.items], ["closed", "open"])
+        self.assertIn("a -> b", store.items[1]["body"])
+        self.assertIn("b -> a", store.comments[2][0])
+        self.assertEqual(prepare("repo", recovered, original)["operations"], [])
+
+    def test_retry_after_partially_delivered_open_and_close(self):
+        store = Store()
+        baseline = prepare("repo", None, record("1-1", "a", []))
+        opening = prepare("repo", baseline, record("1-1", "b", []))
+        closing = prepare("repo", opening, record("1-2", "a", []), undelivered=True)
+        batch = prepare("repo", closing, record("1-2", "b", []), undelivered=True)
+        create = store.create
+
+        def fail_second_create(title, body):
+            if title.endswith("1-2"):
+                raise RuntimeError("POST failed")
+            return create(title, body)
+
+        with patch.object(store, "create", side_effect=fail_second_create):
+            with self.assertRaisesRegex(RuntimeError, "POST failed"):
+                deliver(store, batch)
+        self.assertEqual([issue["state"] for issue in store.items], ["closed"])
+        deliver(store, batch)
+        self.assertEqual([issue["state"] for issue in store.items], ["closed", "open"])
+        self.assertEqual(len(store.comments[1]), 1)
 
     def test_missing_issue_does_not_block_next_alert(self):
         store = Store()
