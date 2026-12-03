@@ -2,14 +2,14 @@
 #
 # FIXME: reset all kernel configs set to pkgrel=1 when this changes
 #
-openzfs_version="2.4.4"
+openzfs_version="2.4.5"
 
 # RC packages are currently disabled. These retained values are not production
 # release inputs; review the complete RC path before updating or re-enabling it.
 openzfs_rc_version="2.4.0-rc1"
 
 # The OpenZFS source hashes are from github.com/openzfs/zfs/releases
-zfs_src_hash="2a3c70d55a37cc71618a95a60e81ad66530201eb118d37741dc92efcf848c8b1"
+zfs_src_hash="d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1d3dfec"
 zfs_rc_src_hash="0068102a4162d7445b80218b882ff54e1acf3cfbeef909d53bd984ddcd9339b1"
 
 zfs_initcpio_install_hash="c9d53245ce68ccc3e75ccec5390391a92227096e1771943ab0aaf64f977db7c0"
